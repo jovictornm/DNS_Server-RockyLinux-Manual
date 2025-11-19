@@ -70,36 +70,91 @@ named -v
 
 ---
 
-## ⚙️ Configuração Básica
+## ⚙️ Configuração Básica (Servidor Master)
 
 ### Passo 1: Configurar o Arquivo Principal
 
 Edite o arquivo de configuração principal do BIND:
 
 ```bash
-sudo nano /etc/named.conf
+sudo vim /etc/named.conf
 ```
 
-Adicione ou modifique as seguintes linhas:
+Altere o /etc/named.conf para o conteúdo abaixo e altere os parâmetros para o desejado:
 
 ```bash
 options {
-    listen-on port 53 { 127.0.0.1; 192.168.1.10; };
-    listen-on-v6 port 53 { ::1; };
-    directory "/var/named";
-    dump-file "/var/named/data/cache_dump.db";
-    statistics-file "/var/named/data/named_stats.txt";
-    memstatistics-file "/var/named/data/named_mem_stats.txt";
-    allow-query { localhost; 192.168.1.0/24; };
-    recursion yes;
-    dnssec-validation yes;
-    managed-keys-directory "/var/named/dynamic";
-    pid-file "/run/named/named.pid";
-    session-keyfile "/run/named/session.key";
+        listen-on port 53 { any; };
+        listen-on-v6 port 53 { any; };
+        directory       "/var/named";
+        dump-file       "/var/named/data/cache_dump.db";
+        statistics-file "/var/named/data/named_stats.txt";
+        memstatistics-file "/var/named/data/named_mem_stats.txt";
+        secroots-file   "/var/named/data/named.secroots";
+        recursing-file  "/var/named/data/named.recursing";
+        allow-query     { any; };
+
+        /*
+         - Se você estiver fazendo um servidor DNS Autoritativo não ative a recursividade
+         - Se você estiver fazendo um servidor de DNS recursivo você precisa ativar a recursividade
+        */
+        recursion yes;
+
+        dnssec-validation yes;
+
+        managed-keys-directory "/var/named/dynamic";
+        geoip-directory "/usr/share/GeoIP";
+
+        pid-file "/run/named/named.pid";
+        session-keyfile "/run/named/session.key";
+
+        /* https://fedoraproject.org/wiki/Changes/CryptoPolicy */
+        include "/etc/crypto-policies/back-ends/bind.config";
 };
+
+logging {
+        channel default_debug {
+                file "data/named.run";
+                severity dynamic;
+        };
+};
+
+zone "." IN {
+        type hint;
+        file "named.ca";
+};
+
+// jovictornm.local = nome da zona
+// type = pode ser slave ou master de acordo com a finalidade do servidor
+// allow-transfer = são os servidores com permissão para receber este arquivo para atuar com slave
+
+zone "jovictornm.local" IN {
+        type master;
+        file "jovictornm.local.zone";
+        allow-transfer { 192.168.56.12; 192.168.56.13; };
+};
+
+// aqui é a zona reversa, tem que colocar a faixa de ip/subnet ao contrario + ".in-addr.arpa"
+zone "56.168.192.in-addr.arpa" IN {
+        type master;
+        file "192.168.56.zone";
+        allow-transfer { 192.168.56.12; 192.168.56.13; };
+};
+
+// Aqui é um exemplo se o servidor for slave
+// masters = IP dos servidores masters
+
+zone "jovictornm.net" IN {
+        type slave;
+        file "jovictornm.net.zone";
+        masters { 192.168.56.13; };
+};
+
+include "/etc/named.rfc1912.zones";
+include "/etc/named.root.key";
 ```
 
-### Passo 2: Verificar a Sintaxe
+### Passo 2: Verificar a Sintaxe (Opcional)
 
 Valide a configuração antes de prosseguir:
 
@@ -115,48 +170,37 @@ Se não houver erros, o comando não retornará nada.
 
 ### Criando uma Zona de Encaminhamento (Forward Zone)
 
-#### Passo 1: Declarar a Zona
+#### Passo 1: Criar o Arquivo de Zona
 
-Adicione ao arquivo `/etc/named.conf`:
-
-```bash
-zone "exemplo.local" IN {
-    type master;
-    file "exemplo.local.zone";
-    allow-update { none; };
-};
-```
-
-#### Passo 2: Criar o Arquivo de Zona
-
-Crie o arquivo de zona:
+Crie o arquivo de zona com o nome que foi definido para o arquivo no /etc/named.conf:
 
 ```bash
-sudo nano /var/named/exemplo.local.zone
+sudo vim /var/named/jovictornm.local.zone
 ```
 
 Adicione o seguinte conteúdo:
 
 ```bash
-$TTL 86400
-@   IN  SOA     ns1.exemplo.local. admin.exemplo.local. (
-                2024011901  ; Serial
-                3600        ; Refresh
-                1800        ; Retry
-                604800      ; Expire
-                86400 )     ; Minimum TTL
+$TTL 300
+@       IN      SOA     ns1.jovictornm.local.   jovictornm.local.com. ( ; ns1.jovictornm.local. = nameserver1 + domínio | não esquecer do ponto no final
+        2025110101      ; Serial(Data)
+        7200            ; Atualizar servidor slave(2 horas) | Refresh
+        3600            ; Tentar atualização novamente (1 hora) | Retry
+        86400           ; Tempo limite para parar de tentar (24 horas) | Expire
+        300             ; Minimum TTL(5 minutos)
+)
 
-; Name Servers
-    IN  NS      ns1.exemplo.local.
+@       IN      NS      ns1.jovictornm.local. ; Servidor nameserver1
+@       IN      NS      ns2.jovictornm.local. ; Servidor nameserver2
 
-; A Records
-ns1         IN  A       192.168.1.10
-web         IN  A       192.168.1.20
-mail        IN  A       192.168.1.30
-ftp         IN  A       192.168.1.40
+; Registro MX(email) será criado posteriormente
+
+ns1     IN      A       192.168.56.11 ; IP do servidor nameserver1
+ns2     IN      A       192.168.56.12 ; IP do servidor nameserver2
+www     IN      A       192.168.56.11 ; IP do servidor web 
 
 ; CNAME Records
-www         IN  CNAME   web.exemplo.local.
+; www         IN  CNAME   web.exemplo.local. ; Linha comentada por ser opcional | CNAME é um Alias/Apelido para outro servidor/domínio/ip
 ```
 
 #### Passo 3: Definir Permissões
@@ -180,51 +224,39 @@ sudo named-checkzone exemplo.local /var/named/exemplo.local.zone
 
 ## 🔄 Configuração de Zona Reversa
 
-### Passo 1: Declarar a Zona Reversa
-
-Adicione ao arquivo `/etc/named.conf`:
+### Passo 1: Criar o Arquivo de Zona Reversa
 
 ```bash
-zone "1.168.192.in-addr.arpa" IN {
-    type master;
-    file "192.168.1.rev";
-    allow-update { none; };
-};
-```
-
-### Passo 2: Criar o Arquivo de Zona Reversa
-
-```bash
-sudo nano /var/named/192.168.1.rev
+sudo vim /var/named/192.168.56.zone
 ```
 
 Adicione o conteúdo:
 
 ```bash
-$TTL 86400
-@   IN  SOA     ns1.exemplo.local. admin.exemplo.local. (
-                2024011901  ; Serial
-                3600        ; Refresh
-                1800        ; Retry
-                604800      ; Expire
-                86400 )     ; Minimum TTL
+$TTL 300
+@       IN      SOA     ns1.jovictornm.local.   jovictornm.local.com. (
+        2025110101      ; Serial(Data)
+        7200            ; Atualizar servidor slave(2 horas) | Refresh
+        3600            ; Tentar atualização novamente (1 hora) | Retry
+        86400           ; Tempo limite para parar de tentar (24 horas) | Expire
+        300             ; Minimum TTL(5 minutos)
+)
 
-; Name Servers
-    IN  NS      ns1.exemplo.local.
+@       IN      NS      ns1.jovictornm.local. ; Servidor nameserver1
+@       IN      NS      ns2.jovictornm.local. ; Servidor nameserver2
 
-; PTR Records
-10  IN  PTR     ns1.exemplo.local.
-20  IN  PTR     web.exemplo.local.
-30  IN  PTR     mail.exemplo.local.
-40  IN  PTR     ftp.exemplo.local.
+; Registro MX(email) será criado posteriormente
+
+11      IN      PTR     ns1.jovictornm.local. ; Apontar ns1.jovictornm.local -> 192.168.56.11
+12      IN      PTR     ns2.jovictornm.local. ; Apontar ns2.jovictornm.local -> 192.168.56.12
 ```
 
 ### Passo 3: Configurar Permissões e Verificar
 
 ```bash
-sudo chown named:named /var/named/192.168.1.rev
-sudo chmod 640 /var/named/192.168.1.rev
-sudo named-checkzone 1.168.192.in-addr.arpa /var/named/192.168.1.rev
+sudo chown named:named /var/named/192.168.56.zone
+sudo chmod 640 /var/named/192.168.56.zone
+sudo named-checkzone 56.168.192.in-addr.arpa /var/named/192.168.56.zone
 ```
 
 ---
@@ -364,27 +396,9 @@ sudo systemctl restart named
 
 ---
 
-## 🤝 Contribuindo
-
-Contribuições são bem-vindas! Sinta-se à vontade para:
-
-1. Fazer um Fork do projeto
-2. Criar uma branch para sua feature (`git checkout -b feature/NovaFeature`)
-3. Commit suas mudanças (`git commit -m 'Adiciona nova feature'`)
-4. Push para a branch (`git push origin feature/NovaFeature`)
-5. Abrir um Pull Request
-
----
-
-## 📄 Licença
-
-Este projeto está sob a licença MIT. Veja o arquivo [LICENSE](LICENSE) para mais detalhes.
-
----
-
 ## ✍️ Autor
 
-Criado com ❤️ para a comunidade Rocky Linux
+Criado por jovictornm para a comunidade Linux/SysOps
 
 **Se este guia foi útil, deixe uma ⭐ no repositório!**
 
